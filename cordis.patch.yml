@@ -1,0 +1,9 @@
+# dsh-arxiv-digest bundle patch：
+# 往 profile 根插入一个插件行（定时调度 + 预览服务 + arxiv_digest Agent Tool）。
+# 用户可在 cordis.patch.yml 覆盖 config（以 id 定位，最后写入生效）。
+- insert:
+    - id: arxiv-digest
+      name: 'dsh-arxiv-digest'
+      config:
+        autoStartServer: true
+        autoRunOnBoot: false
