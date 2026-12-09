@@ -29,10 +29,10 @@ dsh plugin --profile desktop add F:\dsh-agent\dsh-arxiv-digest
    dsh plugin --profile desktop add C:\Downloads\dsh-arxiv-digest-0.1.0.tgz
    ```
 
-2. **内网 Git 仓库**：推送源码（含已构建的 `dist/`）后：
+2. **Git 仓库（GitHub 公开仓）**：
 
    ```sh
-   dsh plugin --profile desktop add git+https://<内网Git>/team/dsh-arxiv-digest.git
+   dsh plugin --profile desktop add git+https://github.com/maxchen320/dsh-arxiv-digest.git
    ```
 
 3. **私有 npm registry**：`pnpm pack` 后 `pnpm publish` 到内网源，随后按包名安装：
