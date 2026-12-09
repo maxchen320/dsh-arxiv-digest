@@ -16,7 +16,7 @@ import {
  * server 检测到磁盘上的 index.html 缺少该标记时重写（模板外壳升级），
  * 数据依旧只增量更新 data.json——单文件增量维护不受影响。
  */
-export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v3 · real-run + purge-mock (2026-12-09) -->';
+export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v4 · content zoom (2026-12-09) -->';
 
 const TEMPLATE = '<!doctype html>'
 + '<html lang="zh-CN">'
@@ -60,7 +60,7 @@ const TEMPLATE = '<!doctype html>'
 + '.pv-top{display:flex;align-items:center;gap:12px;margin:2px 0 14px;flex-wrap:wrap;}'
 + '.pv-issue{color:var(--muted);font-size:12.5px;}'
 + '.btn.sm{padding:5px 11px;font-size:12px;}'
-+ '#content.solo{max-width:920px;}'
++ '#content.solo{max-width:1040px;}'
 + '#content.solo .figs{grid-template-columns:1fr;}'
 + '.pn-nav{display:flex;gap:10px;margin-top:8px;}'
 + '.pn-nav .btn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;}'
@@ -84,7 +84,7 @@ const TEMPLATE = '<!doctype html>'
 + '.badge.manual{background:#ccfbf1;color:#0f766e;}'
 + '.badge.scheduled{background:#fae8ff;color:#86198f;}'
 + '.badge.mock{background:var(--warn-soft);color:#b45309;}'
-+ 'main#content{flex:1;min-width:0;padding:20px 26px 60px;max-width:1060px;margin:0 auto;}'
++ 'main#content{flex:1;min-width:0;padding:20px 26px 60px;max-width:1180px;margin:0 auto;}'
 + '.banner{background:var(--warn-soft);border:1px solid #fde68a;color:#92400e;border-radius:12px;padding:10px 16px;font-size:13px;margin-bottom:16px;}'
 + '.issue-head{margin:6px 2px 18px;}'
 + '.issue-head h2{margin:0 0 6px;font-size:22px;}'
@@ -175,12 +175,22 @@ const TEMPLATE = '<!doctype html>'
 + '@keyframes pulse{70%{box-shadow:0 0 0 9px rgba(34,211,238,0)}100%{box-shadow:0 0 0 0 rgba(34,211,238,0)}}'
 + '#run-log{margin:0;max-height:210px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;font-family:Consolas,Menlo,monospace;font-size:11px;line-height:1.55;color:#a5f3fc;}'
 + '#run-panel .rp-hint{margin:8px 0 0;color:#94a3b8;font-size:11px;}'
++ '.zoom-ctl{display:flex;align-items:center;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:#fff;flex:none;}'
++ '.zoom-ctl button{border:none;background:transparent;padding:7px 11px;font-size:12.5px;cursor:pointer;font-family:inherit;color:var(--ink);line-height:1;}'
++ '.zoom-ctl button:hover{background:var(--acc-soft);color:var(--acc);}'
++ '.zoom-ctl button:disabled{opacity:.35;cursor:not-allowed;background:transparent;color:var(--ink);}'
++ '.zoom-ctl .zp{min-width:52px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;}'
 + '</style>'
 + '</head>'
 + '<body>'
 + '<header class="top">'
 + '  <div class="logo">📚 arXiv 深度解读看板<small>dsh-arxiv-digest</small></div>'
 + '  <div class="meta" id="top-meta">加载中…</div>'
++ '  <div class="zoom-ctl" title="详情区缩放（仅影响右侧内容区，70%-160%）">'
++ '    <button id="zoom-out" title="缩小详情区文字与内容">A−</button>'
++ '    <button id="zoom-reset" class="zp" title="点击重置为 100%">100%</button>'
++ '    <button id="zoom-in" title="放大详情区文字与内容">A＋</button>'
++ '  </div>'
 + '  <button class="btn ghost" id="btn-run">🔄 立即抓取一期</button>'
 + '  <button class="btn" id="btn-config">⚙️ 管理订阅领域与作者</button>'
 + '</header>'
@@ -871,6 +881,38 @@ const APP_JS = String.raw`
     updateHint();
   }
 
+  /* ---------------- 详情区缩放（仅 #content） ---------------- */
+  var ZOOM_MIN = 70, ZOOM_MAX = 160, ZOOM_STEP = 10;
+  var ZOOM_KEY = 'arxdigest:content-zoom';
+  var zoomVal = 100;
+  function applyZoom() {
+    var c = $('content');
+    if (c) c.style.setProperty('zoom', String(zoomVal / 100));
+    var lbl = $('zoom-reset');
+    if (lbl) lbl.textContent = zoomVal + '%';
+    var zi = $('zoom-in'), zo = $('zoom-out');
+    if (zi) zi.disabled = zoomVal >= ZOOM_MAX;
+    if (zo) zo.disabled = zoomVal <= ZOOM_MIN;
+    try { localStorage.setItem(ZOOM_KEY, String(zoomVal)); } catch (e) { /* ignore */ }
+  }
+  function changeZoom(delta) {
+    var next = zoomVal + delta;
+    if (next < ZOOM_MIN) { next = ZOOM_MIN; toast('已达最小缩放 ' + ZOOM_MIN + '%'); }
+    if (next > ZOOM_MAX) { next = ZOOM_MAX; toast('已达最大缩放 ' + ZOOM_MAX + '%'); }
+    zoomVal = next;
+    applyZoom();
+  }
+  function initZoom() {
+    try {
+      var v = parseInt(localStorage.getItem(ZOOM_KEY), 10);
+      if (v >= ZOOM_MIN && v <= ZOOM_MAX) zoomVal = v;
+    } catch (e) { /* ignore */ }
+    applyZoom();
+    $('zoom-in').onclick = function () { changeZoom(ZOOM_STEP); };
+    $('zoom-out').onclick = function () { changeZoom(-ZOOM_STEP); };
+    $('zoom-reset').onclick = function () { zoomVal = 100; applyZoom(); };
+  }
+
   /* ---------------- 真实抓取（后台流水线 + 进度轮询） ---------------- */
   function startRealRun() {
     if (state.runPoll) return;
@@ -965,6 +1007,7 @@ const APP_JS = String.raw`
     $('btn-config').onclick = openModal;
     $('btn-run').onclick = startRealRun;
     $('btn-purge').onclick = purgeMock;
+    initZoom();
     /* 页面在抓取中途刷新时恢复进度监听 */
     api('/api/run-status').then(function (s) {
       if (!s.running) return null;
