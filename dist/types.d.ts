@@ -25,6 +25,8 @@ export interface PaperRecord {
     score: number;
     /** 为什么入选（一句话） */
     scoreReason: string;
+    /** 直白通俗的一句话主旨：论文用什么做法解决了什么问题（旧数据无此字段） */
+    oneLiner?: string;
     /** 命中的订阅领域 id（对应 presets.PresetDomain.id） */
     matchedDomains: string[];
     /** 命中的订阅学者 id（对应 presets.PresetAuthor.id） */

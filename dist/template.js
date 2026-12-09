@@ -9,7 +9,7 @@ import { DEFAULT_SUBSCRIPTION, PRESET_AUTHORS, PRESET_DOMAINS, SCHEDULE_OPTIONS,
  * server 检测到磁盘上的 index.html 缺少该标记时重写（模板外壳升级），
  * 数据依旧只增量更新 data.json——单文件增量维护不受影响。
  */
-export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v4 · content zoom (2026-12-09) -->';
+export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v5 · one-liner (2026-12-09) -->';
 const TEMPLATE = '<!doctype html>'
     + '<html lang="zh-CN">'
     + '<head>'
@@ -172,6 +172,9 @@ const TEMPLATE = '<!doctype html>'
     + '.zoom-ctl button:hover{background:var(--acc-soft);color:var(--acc);}'
     + '.zoom-ctl button:disabled{opacity:.35;cursor:not-allowed;background:transparent;color:var(--ink);}'
     + '.zoom-ctl .zp{min-width:52px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;}'
+    + '.oneliner{margin:14px 22px 0;padding:10px 14px;background:#f8fafc;border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;font-size:13.5px;line-height:1.75;color:#1e293b;}'
+    + '.oneliner .ol-tag{font-weight:700;color:var(--acc);margin-right:8px;white-space:nowrap;}'
+    + '.ov-ol{font-size:12.5px;color:#334155;background:#f8fafc;border:1px dashed var(--line);border-radius:9px;padding:6px 10px;margin-top:9px;line-height:1.6;}'
     + '</style>'
     + '</head>'
     + '<body>'
@@ -587,6 +590,7 @@ const APP_JS = String.raw `
     h += '<div class="chips">' + chipsHtml(p) + '</div>';
     h += '<div class="why">🎯 <b>入选理由：</b>' + fmtInline(p.scoreReason) + '</div>';
     h += '</div></div></div>';
+    if (p.oneLiner) h += '<div class="oneliner"><span class="ol-tag">🧭 一句话读懂</span>' + fmtInline(p.oneLiner) + '</div>';
     h += '<section class="sec"><h4><span class="num">①</span>核心痛点与要解决的问题</h4>' + paragraphs(p.problem) + '</section>';
     h += '<section class="sec"><h4><span class="num g">②</span>方法原理拆解</h4>' + paragraphs(p.method);
     h += figuresHtml(p.figures);
@@ -667,6 +671,7 @@ const APP_JS = String.raw `
           + '<div class="trow"><span class="score">' + Number(p.score).toFixed(1) + '<small>相关分</small></span>'
           + '<div class="t">' + esc(p.title) + '</div></div>'
           + '<div class="chips">' + chipsHtml(p) + '</div>'
+          + (p.oneLiner ? '<div class="ov-ol">🧭 ' + fmtInline(p.oneLiner) + '</div>' : '')
           + '<div class="why">🎯 ' + fmtInline(p.scoreReason) + '</div>'
           + '<div class="go">阅读深度解读（① 痛点 → ② 方法+原图 → ③ 实验 → ④ 消融 → ⑤ 启发） →</div>'
           + '</div>';

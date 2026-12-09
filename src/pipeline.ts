@@ -115,6 +115,7 @@ const DIGEST_SYSTEM_PROMPT = `你是顶级 AI 会议论文的深度解读专家�
 只输出一个 JSON 对象（禁止 markdown 代码块包裹、禁止多余文字），结构如下：
 {
   "scoreReason": "一句话：为什么这篇值得订阅者优先读（结合其订阅领域）",
+  "oneLiner": "直白通俗的一句话主旨：这篇论文用【什么做法】解决了【什么问题】。40-70字，写给聪明的非同行看，禁止堆砌术语、禁止照抄摘要首句",
   "problem": "① 核心痛点与要解决的问题，2-3 段，段落间用 \\n\\n 分隔，可用 **加粗** 与 \`代码\`",
   "method": "② 方法原理拆解，3-4 段（\\n\\n 分隔）。在描述对应内容的位置明确写（如图1）引用给出的提取图",
   "experiments": "③ 实验验证与主结果对比，2-3 段，必须引用论文文本中出现的具体数字与基准名称",
@@ -130,7 +131,8 @@ const DIGEST_SYSTEM_PROMPT = `你是顶级 AI 会议论文的深度解读专家�
 1. 只允许使用论文文本中出现过的数字；若文本未报告消融具体数值，rows 的指标列写定性结果并在 intro 注明"论文未报告具体数值"；
 2. ablation.table 至少 3 个变体行，首行为完整模型；Δ 列给出相对变化（数值或定性）；
 3. 全文中文（保留必要英文术语与基准名）；
-4. 内容必须忠实于论文全文，禁止编造实验结果。`;
+4. 内容必须忠实于论文全文，禁止编造实验结果；
+5. oneLiner 是给没读过论文的人看的一句话主旨：主谓宾完整的单句，先说做了什么、再说解决了什么问题，像给同事口头介绍一样说人话。`;
 
 function figureListPrompt(figures: FigureRef[]): string {
   if (!figures.length) return '（本次未从 PDF 提取到插图：请勿使用"如图N"引用；如流程复杂可提供 mermaid）';
@@ -144,7 +146,7 @@ function trimText(s: string, max: number): string {
 }
 
 async function llmDigest(entry: ArxivEntry, figures: FigureRef[], config: SubscriptionConfig, hasFullText: boolean): Promise<{
-  scoreReason: string; problem: string; method: string; experiments: string;
+  scoreReason: string; oneLiner: string; problem: string; method: string; experiments: string;
   ablation: AblationSection; insights: { positives: string[]; limitations: string[] }; mermaid?: string;
 }> {
   const domainLabels = config.domains
@@ -178,7 +180,7 @@ async function llmDigest(entry: ArxivEntry, figures: FigureRef[], config: Subscr
     { maxTokens: 30_000, temperature: 0.2, timeoutMs: 420_000 },
   );
   const parsed = extractJson(raw) as {
-    scoreReason?: string; problem?: string; method?: string; experiments?: string;
+    scoreReason?: string; oneLiner?: string; problem?: string; method?: string; experiments?: string;
     ablation?: AblationSection; insights?: { positives?: string[]; limitations?: string[] };
     mermaid?: string;
   };
@@ -187,6 +189,7 @@ async function llmDigest(entry: ArxivEntry, figures: FigureRef[], config: Subscr
   }
   return {
     scoreReason: parsed.scoreReason ?? '与订阅领域高度相关。',
+    oneLiner: typeof parsed.oneLiner === 'string' ? parsed.oneLiner.trim() : '',
     problem: parsed.problem,
     method: parsed.method,
     experiments: parsed.experiments ?? '见论文实验章节。',
@@ -298,6 +301,7 @@ async function digestOne(entry: ArxivEntry, pick: Pick, opts: DigestOptions): Pr
     primaryCategory: entry.primaryCategory,
     score: Math.min(10, Math.max(0, Number(pick.score) || h.score / 2)),
     scoreReason: pick.reason || digest.scoreReason,
+    oneLiner: digest.oneLiner || undefined,
     matchedDomains: h.matchedDomains,
     matchedAuthors: h.matchedAuthors,
     abstract: entry.summary,
