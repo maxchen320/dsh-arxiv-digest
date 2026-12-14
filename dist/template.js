@@ -9,7 +9,7 @@ import { DEFAULT_SUBSCRIPTION, PRESET_AUTHORS, PRESET_DOMAINS, SCHEDULE_OPTIONS,
  * server 检测到磁盘上的 index.html 缺少该标记时重写（模板外壳升级），
  * 数据依旧只增量更新 data.json——单文件增量维护不受影响。
  */
-export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v6 · ask-panel (2026-12-14) -->';
+export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v7 · ask-rag + paper-view (2026-12-14) -->';
 const TEMPLATE = '<!doctype html>'
     + '<html lang="zh-CN">'
     + '<head>'
@@ -198,6 +198,20 @@ const TEMPLATE = '<!doctype html>'
     + '.ask-resize{position:absolute;left:-4px;top:0;bottom:0;width:9px;cursor:col-resize;z-index:2;}'
     + '.ask-resize:hover{background:linear-gradient(90deg,transparent,rgba(79,70,229,.25));}'
     + 'body.ask-dragging{user-select:none;cursor:col-resize;}'
+    + '#paper-panel{position:fixed;top:62px;left:0;bottom:0;width:min(760px,60vw);max-width:94vw;background:var(--card);border-right:1px solid var(--line);box-shadow:14px 0 34px rgba(15,23,42,.10);display:flex;flex-direction:column;transform:translateX(-105%);transition:transform .22s ease;z-index:85;}'
+    + '#paper-panel.open{transform:none;}'
+    + '#paper-body{flex:1;overflow:auto;padding:16px 20px 40px;}'
+    + '.paper-text{white-space:pre-wrap;font-size:13px;line-height:1.85;color:#1f2937;word-break:break-word;}'
+    + '.paper-text a{word-break:break-all;}'
+    + 'mark.ev-mark{background:#fef08a;color:inherit;border-radius:3px;padding:0 1px;box-shadow:0 0 0 1px #fde047 inset;}'
+    + 'mark.ev-mark.flash{animation:evflash 2.2s ease;}'
+    + '@keyframes evflash{0%,55%{background:#fb923c;box-shadow:0 0 0 4px rgba(251,146,60,.35)}100%{background:#fef08a}}'
+    + '.paper-hint{font-size:12px;color:var(--muted);margin:0 0 12px;}'
+    + '.cite{display:inline-block;font-size:11px;font-weight:700;border-radius:6px;padding:0 6px;margin:0 2px;vertical-align:1px;cursor:pointer;font-family:inherit;line-height:1.7;}'
+    + '.cite.cp{background:var(--acc-soft);color:var(--acc);border:1px solid #c7d2fe;}'
+    + '.cite.cp:hover{background:var(--acc);color:#fff;}'
+    + '.cite.cw{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;text-decoration:none;}'
+    + '.cite.cw:hover{filter:brightness(.95);}'
     + '</style>'
     + '</head>'
     + '<body>'
@@ -218,6 +232,9 @@ const TEMPLATE = '<!doctype html>'
     + '  <main id="content"><div class="empty"><div class="big">⏳</div>正在加载看板…</div></main>'
     + '</div>'
     + '<div id="modal-root"></div>'
+    + '<div id="paper-panel"><div class="ask-head"><span>📖</span><span class="t" id="paper-panel-title">原文</span>'
+    + '<button id="paper-panel-pdf" title="在新窗口打开 PDF">PDF ↗</button><button id="paper-panel-close" title="关闭 (Esc)">✕</button></div>'
+    + '<div id="paper-body"></div></div>'
     + '<div id="ask-panel"></div>'
     + '<div class="toast-wrap" id="toast-root"></div>'
     + '<script>window.__PRESETS__=/*__PRESETS__*/;</script>'
@@ -246,7 +263,7 @@ const APP_JS = String.raw `
   var P = window.__PRESETS__;
   var LS_KEY = 'arxdigest:last-issue';
   var LS_KEY_P = 'arxdigest:last-paper';
-  var state = { config: null, data: null, current: null, currentPaper: null, pending: null, busy: false, expanded: {}, runPoll: null, threads: {}, askOpen: false, askBusy: false, currentPaperRec: null };
+  var state = { config: null, data: null, current: null, currentPaper: null, pending: null, busy: false, expanded: {}, runPoll: null, threads: {}, askOpen: false, askBusy: false, currentPaperRec: null, paperText: {}, paperEvidence: {} };
 
   /* ---------------- 工具 ---------------- */
   function $(id) { return document.getElementById(id); }
@@ -633,6 +650,7 @@ const APP_JS = String.raw `
     h += '</div></section>';
     h += '<div class="paper-foot"><a class="btn ghost" href="' + esc(p.pdfUrl) + '" target="_blank" rel="noopener">📄 PDF 原文</a>'
       + '<a class="btn plain" href="' + esc(p.absUrl) + '" target="_blank" rel="noopener">🔗 arXiv 页面</a>'
+      + '<button class="btn plain" data-paper-view="' + esc(p.arxivId) + '">📖 原文视图</button>'
       + '<button class="btn" data-ask="' + esc(p.arxivId) + '" style="margin-left:auto">💬 追问本文</button></div>';
     h += '</article>';
     return h;
@@ -721,6 +739,9 @@ const APP_JS = String.raw `
     });
     Array.prototype.forEach.call(c.querySelectorAll('[data-ask]'), function (b) {
       b.onclick = function () { openAskPanel(); };
+    });
+    Array.prototype.forEach.call(c.querySelectorAll('[data-paper-view]'), function (b) {
+      b.onclick = function () { openPaperPanel(); };
     });
     window.scrollTo(0, 0);
   }
@@ -964,8 +985,22 @@ const APP_JS = String.raw `
   function askMsgHtml(m) {
     if (m.role === 'user') return '<div class="ask-msg user">' + fmtInline(m.content) + '</div>';
     if (m.role === 'error') return '<div class="ask-msg err">⚠️ ' + esc(m.content) + '</div>';
-    if (m.role === 'pending') return '<div class="ask-msg bot"><span class="dots">思考中</span></div>';
-    return '<div class="ask-msg bot">' + paragraphs(m.content) + '</div>';
+    if (m.role === 'pending') return '<div class="ask-msg bot"><span class="dots">检索资料并思考中…</span></div>';
+    return '<div class="ask-msg bot">' + renderAnswer(m.content, m.ctx) + '</div>';
+  }
+  /** 把回答中的【原文§N】/【网N】渲染为可点击引用徽章 */
+  function renderAnswer(text, ctx) {
+    var t = fmtInline(text);
+    t = t.replace(/【原文§\s*(\d+)】/g, function (_, n) {
+      return '<button class="cite cp" data-ev="' + n + '" title="在左侧原文中定位该依据">原文§' + n + '</button>';
+    });
+    t = t.replace(/【网\s*(\d+)】/g, function (_, n) {
+      var w = ctx && ctx.web ? ctx.web[parseInt(n, 10) - 1] : null;
+      return w
+        ? '<a class="cite cw" href="' + esc(w.url) + '" target="_blank" rel="noopener" title="' + esc(w.title) + '（点击打开）">网' + n + '↗</a>'
+        : '网' + n;
+    });
+    return t;
   }
   function renderAskPanel() {
     var paper = state.currentPaperRec;
@@ -975,7 +1010,7 @@ const APP_JS = String.raw `
       + '<button id="ask-clear" title="清空本篇对话">🧹</button><button id="ask-close" title="关闭 (Esc)">✕</button></div>';
     h += '<div class="ask-msgs" id="ask-msgs">';
     if (!msgs.length) {
-      h += '<div class="ask-empty">针对本文随便问，例如：<br>· 「消融里为什么这个模块贡献最大？」<br>· 「这个方法用到我的场景可行吗？」<br>· 「② 里的关键公式再通俗解释一下」</div>';
+      h += '<div class="ask-empty">针对本文随便问，回答会<b>标注依据</b>：<br>· <b>原文§N</b> 点击后在左侧打开论文原文并高亮对应段落<br>· <b>网N↗</b> 点击跳转联网检索到的相关论文<br>例如：「消融里为什么这个模块贡献最大？」「这个方向最近还有哪些相关工作？」</div>';
     } else {
       msgs.forEach(function (m) { h += askMsgHtml(m); });
     }
@@ -994,6 +1029,10 @@ const APP_JS = String.raw `
       renderAskPanel();
     };
     $('ask-send').onclick = askSend;
+    $('ask-msgs').onclick = function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('.cite.cp') : null;
+      if (b) openPaperPanel(parseInt(b.getAttribute('data-ev'), 10));
+    };
     var ta = $('ask-text');
     ta.onkeydown = function (ev) {
       if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); askSend(); }
@@ -1044,7 +1083,9 @@ const APP_JS = String.raw `
     })
       .then(function (r) {
         msgs.pop();
-        msgs.push({ role: 'assistant', content: r.answer || '（空回答）' });
+        var ctx = { web: r.web || [] };
+        if (r.evidence && r.evidence.length) state.paperEvidence[paper.arxivId] = r.evidence;
+        msgs.push({ role: 'assistant', content: r.answer || '（空回答）', ctx: ctx });
       })
       .catch(function (e) {
         msgs.pop();
@@ -1054,6 +1095,68 @@ const APP_JS = String.raw `
         state.askBusy = false;
         if (state.askOpen) renderAskPanel();
       });
+  }
+
+  /* ---------------- 左侧原文视图（依据高亮） ---------------- */
+  function closePaperPanel() {
+    var p = $('paper-panel');
+    if (p) p.classList.remove('open');
+  }
+  function openPaperPanel(focusIdx) {
+    var paper = state.currentPaperRec;
+    if (!paper) return;
+    var pp = $('paper-panel');
+    $('paper-panel-title').textContent = '原文 · ' + paper.title;
+    $('paper-panel-pdf').onclick = function () { window.open(paper.pdfUrl, '_blank', 'noopener'); };
+    $('paper-panel-close').onclick = closePaperPanel;
+    pp.classList.add('open');
+    var body = $('paper-body');
+    var cached = state.paperText[paper.arxivId];
+    if (cached) { renderPaperText(paper, cached, focusIdx); return; }
+    body.innerHTML = '<div class="ask-empty">正在加载原文全文…</div>';
+    fetch('/api/paper-text?arxivId=' + encodeURIComponent(paper.arxivId))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        state.paperText[paper.arxivId] = res;
+        if (state.currentPaperRec && state.currentPaperRec.arxivId === paper.arxivId) renderPaperText(paper, res, focusIdx);
+      })
+      .catch(function () { body.innerHTML = '<div class="ask-empty">原文加载失败，可直接点右上角 PDF ↗ 阅读。</div>'; });
+  }
+  function renderPaperText(paper, res, focusIdx) {
+    var body = $('paper-body');
+    if (!res.available) {
+      body.innerHTML = '<div class="ask-empty">该篇未提取到原文全文（可能下载 PDF 失败或为纯摘要模式）。<br>可点右上角 <b>PDF ↗</b> 在新窗口阅读原文。</div>';
+      return;
+    }
+    var hay = esc(res.text || '');
+    var evs = (state.paperEvidence[paper.arxivId] || [])
+      .map(function (c) {
+        var needle = esc(c.text);
+        return { idx: c.idx, pos: hay.indexOf(needle), len: needle.length };
+      })
+      .filter(function (c) { return c.pos >= 0; })
+      .sort(function (a, b) { return a.pos - b.pos; });
+    var out = '', cur = 0;
+    evs.forEach(function (c) {
+      if (c.pos < cur) return;
+      out += hay.slice(cur, c.pos);
+      out += '<mark class="ev-mark" id="ev-' + c.idx + '">' + hay.slice(c.pos, c.pos + c.len) + '</mark>';
+      cur = c.pos + c.len;
+    });
+    out += hay.slice(cur);
+    /* 纯文本中的 URL 转为可点链接 */
+    out = out.replace(/(https?:\/\/[^\s<>"']+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    body.innerHTML = '<div class="paper-hint">🟡 黄色高亮 = 最近追问回答引用的原文依据（§N）；点击回答里的「原文§N」徽章可定位到这里。</div>'
+      + '<div class="paper-text">' + out + '</div>';
+    if (focusIdx !== undefined && focusIdx !== null) {
+      var el = document.getElementById('ev-' + focusIdx);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('flash');
+        void el.offsetWidth;
+        el.classList.add('flash');
+      }
+    }
   }
 
   /* ---------------- 真实抓取（后台流水线 + 进度轮询） ---------------- */
@@ -1152,7 +1255,10 @@ const APP_JS = String.raw `
     $('btn-purge').onclick = purgeMock;
     initZoom();
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && state.askOpen) closeAskPanel();
+      if (ev.key === 'Escape') {
+        if (state.askOpen) closeAskPanel();
+        closePaperPanel();
+      }
     });
     /* 页面在抓取中途刷新时恢复进度监听 */
     api('/api/run-status').then(function (s) {

@@ -13,7 +13,8 @@ import http from 'node:http';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { runPipelineOnce } from './pipeline.js';
-import { llmChat } from './net.js';
+import { llmChat, psFetchText } from './net.js';
+import { parseAtom } from './arxiv.js';
 import { renderIndexHtml, TEMPLATE_VERSION_TAG } from './template.js';
 import { buildMockSeedData, MOCK_POOL } from './mock.js';
 import { ASSETS_DIR, DATA_FILE, INDEX_FILE, SERVER_HOST, SERVER_PORT, defaultDirAbs, ensureDir, loadData, loadConfig, readTextIfExists, resolveOutputDir, sanitizeConfig, saveConfig, saveData, } from './store.js';
@@ -187,9 +188,125 @@ function askPaperContext(p) {
     ];
     return parts.join('\n\n').slice(0, 24000);
 }
-const ASK_SYSTEM_PROMPT = '你是论文深度解读看板的答疑助手。用户正在阅读一篇论文的中文深度解读，会针对它追问。'
-    + '回答要求：1) 优先依据提供的解读资料作答；资料未覆盖但你能可靠回答的，先注明"解读未提及，以下为通用知识"再回答；'
-    + '2) 不确定就直说不确定，禁止编造论文内容或实验数字；3) 用中文、简洁直接，可用 **加粗**、`代码` 和以 - 开头的短列表。';
+const ASK_SYSTEM_PROMPT = '你是论文深度解读看板的答疑助手。用户正在阅读一篇论文的中文深度解读，会针对它追问，你拥有两类依据：'
+    + 'A) 论文原文片段（编号 §N，来自这篇论文 PDF 的全文）；B) 联网检索到的外部资料（编号 网N，多为相关论文的标题与摘要）。'
+    + '回答要求：'
+    + '1) 结论先行，再分点展开逻辑链；每个关键论断末尾标注依据——来自论文原文的标【原文§N】，来自检索的标【网N】；无依据的常识性补充需注明"通用知识"；'
+    + '2) 原文片段是最强依据：涉及论文本身的问题（细节/数字/设计动机）必须优先引用【原文§N】，可摘引片段中的关键原句；'
+    + '3) 检索结果仅供辅助：与问题无关就忽略，禁止编造检索结果里没有的论文、数字或结论；引用【网N】时顺带写出该论文标题；'
+    + '4) 资料完全不够时直说"现有资料不足以回答"，并给出建议的检索方向；'
+    + '5) 用中文、简洁直接，可用 **加粗**、`代码` 和以 - 开头的短列表。';
+/* ---------------- 原文片段检索（本地 RAG） ---------------- */
+async function loadPaperFullText(dir, arxivId) {
+    if (!/^[\w.\-]+$/.test(arxivId))
+        return null;
+    try {
+        const raw = await fsp.readFile(path.join(dir, 'assets', arxivId, 'extract.json'), 'utf8');
+        const parsed = JSON.parse(raw);
+        return parsed.text && parsed.text.length > 500 ? parsed.text : null;
+    }
+    catch {
+        return null;
+    }
+}
+function chunkText(text, size = 900) {
+    const chunks = [];
+    const paras = text.split(/\n{2,}/);
+    let buf = '';
+    for (const p of paras) {
+        const merged = buf ? buf + '\n\n' + p : p;
+        if (merged.length > size && buf) {
+            chunks.push({ idx: chunks.length, text: buf });
+            buf = p;
+        }
+        else {
+            buf = merged;
+        }
+    }
+    if (buf.trim())
+        chunks.push({ idx: chunks.length, text: buf });
+    return chunks;
+}
+const ASK_STOPWORDS = new Set([
+    'the', 'and', 'what', 'how', 'why', 'this', 'that', 'with', 'for', 'are', 'was', 'were', 'which', 'who',
+    'can', 'could', 'does', 'did', 'its', 'their', 'them', 'they', 'you', 'your', 'our', 'from', 'into', 'about',
+    '论文', '这篇', '哪些', '什么', '怎么', '如何', '为什么', '可以', '还是', '以及', '然后', '他们', '我们', '是否',
+]);
+function extractSearchTerms(text) {
+    const latin = new Set();
+    const cjk = new Set();
+    for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9\-]{2,}/g)) {
+        const w = m[0].toLowerCase();
+        if (!ASK_STOPWORDS.has(w))
+            latin.add(w);
+    }
+    for (const m of text.matchAll(/[\u4e00-\u9fff]{2,8}/g)) {
+        if (!ASK_STOPWORDS.has(m[0]))
+            cjk.add(m[0]);
+    }
+    return { latin: [...latin].slice(0, 16), cjk: [...cjk].slice(0, 8) };
+}
+function scoreChunk(text, latin, cjk) {
+    const low = text.toLowerCase();
+    let s = 0;
+    for (const t of latin) {
+        if (low.includes(t))
+            s += t.length >= 5 ? 3 : 2;
+    }
+    for (const t of cjk) {
+        let i = low.indexOf(t);
+        while (i >= 0) {
+            s += 2;
+            i = low.indexOf(t, i + t.length);
+        }
+    }
+    return s;
+}
+function pickEvidence(fullText, question, historyText) {
+    const all = chunkText(fullText);
+    if (!all.length)
+        return [];
+    const { latin, cjk } = extractSearchTerms(question + ' ' + historyText);
+    const scored = all
+        .map((c) => ({ ...c, score: scoreChunk(c.text, latin, cjk) }))
+        .sort((a, b) => b.score - a.score);
+    const hits = scored.filter((c) => c.score > 0).slice(0, 12);
+    const picked = (hits.length ? hits : scored.slice(0, 6)).map(({ idx, text }) => ({ idx, text }));
+    picked.sort((a, b) => a.idx - b.idx);
+    return picked;
+}
+function arxivSearchUrl(latinTerms, maxResults) {
+    const terms = latinTerms.length ? latinTerms : [];
+    const q = terms.map((t) => 'all:' + t.replace(/"/g, '')).join('+OR+');
+    return 'https://export.arxiv.org/api/query?search_query=' + q
+        + '&sortBy=relevance&sortOrder=descending&max_results=' + maxResults;
+}
+async function webSearchArxiv(terms) {
+    const latin = terms.filter((t) => /^[a-z0-9\-]+$/.test(t));
+    if (!latin.length)
+        return [];
+    const xml = await psFetchText(arxivSearchUrl(latin, 5), 60_000);
+    return parseAtom(xml).slice(0, 5).map((e) => ({
+        title: e.title,
+        url: e.absUrl,
+        summary: 'arXiv · ' + (e.published || '').slice(0, 10) + ' · ' + e.summary.slice(0, 320),
+        source: 'arxiv',
+    }));
+}
+async function webSearchS2(query) {
+    const url = 'https://api.semanticscholar.org/graph/v1/paper/search?query=' + encodeURIComponent(query)
+        + '&fields=title,abstract,year,citationCount,externalIds,url&limit=4';
+    const raw = await psFetchText(url, 45_000);
+    const parsed = JSON.parse(raw);
+    return (parsed.data ?? [])
+        .map((p) => ({
+        title: (p.title ?? '').trim(),
+        url: p.externalIds?.ArXiv ? 'https://arxiv.org/abs/' + p.externalIds.ArXiv : (p.url ?? ''),
+        summary: 'Semantic Scholar · ' + (p.year ?? '?') + ' · 被引 ' + (p.citationCount ?? 0) + ' · ' + (p.abstract ?? '').slice(0, 280),
+        source: 's2',
+    }))
+        .filter((x) => x.title);
+}
 async function serveAsset(res, pathname, dir) {
     const rel = decodeURIComponent(pathname).replace(/^\/+/, '');
     if (!rel.startsWith(ASSETS_DIR + '/'))
@@ -358,19 +475,65 @@ const server = http.createServer((req, res) => {
                     done('ask.notfound');
                     return;
                 }
-                console.log('[ask] ' + arxivId + ' 追问: ' + question.slice(0, 80));
+                const history = sanitizeAskHistory(parsed.history);
+                const historyText = history.filter((m) => m.role === 'user').map((m) => m.content).join(' ');
+                // 1) 本地原文证据检索
+                const fullText = await loadPaperFullText(dir, arxivId);
+                const evidence = fullText ? pickEvidence(fullText, question, historyText) : [];
+                // 2) 联网检索（arXiv 相关论文 + Semantic Scholar 引用信息，失败降级为空）
+                const { latin, cjk } = extractSearchTerms(question + ' ' + historyText);
+                const queryTerms = latin.length >= 2 ? latin : (() => {
+                    const t = extractSearchTerms(paper.title).latin;
+                    return t.length ? t : latin;
+                })();
+                const s2Query = (queryTerms.slice(0, 6).join(' ') || paper.title) + (cjk.length ? '' : '');
+                const [aRes, sRes] = await Promise.allSettled([webSearchArxiv(queryTerms), webSearchS2(s2Query)]);
+                const web = [];
+                if (aRes.status === 'fulfilled')
+                    web.push(...aRes.value);
+                if (sRes.status === 'fulfilled')
+                    web.push(...sRes.value);
+                const webCapped = web.slice(0, 6);
+                console.log('[ask] ' + arxivId + ' 追问: ' + question.slice(0, 80)
+                    + '（原文片段 ' + evidence.length + '，联网 ' + webCapped.length + '）');
+                // 3) 组装带编号依据的提示
+                const evidenceBlock = evidence.length
+                    ? evidence.map((c) => '§' + (c.idx + 1) + '\n' + c.text).join('\n---\n')
+                    : '（本篇原文全文不可用，无法提供原文片段——涉及论文细节的问题请如实说明依据不足）';
+                const webBlock = webCapped.length
+                    ? webCapped.map((w, i) => '网' + (i + 1) + ' [' + w.source + '] ' + w.title + '\n  链接: ' + w.url + '\n  ' + w.summary).join('\n')
+                    : '（本次联网检索无结果或不可用）';
                 const answer = await llmChat([
                     { role: 'system', content: ASK_SYSTEM_PROMPT },
-                    ...sanitizeAskHistory(parsed.history),
-                    { role: 'user', content: '【论文解读资料】\n' + askPaperContext(paper) + '\n\n【用户问题】\n' + question },
-                ], { maxTokens: 3500, temperature: 0.4, timeoutMs: 180_000 });
-                json(res, 200, { ok: true, answer });
+                    ...history,
+                    {
+                        role: 'user',
+                        content: '【论文解读资料】\n' + askPaperContext(paper)
+                            + '\n\n【论文原文片段（引用编号=§N，N=片段号）】\n' + evidenceBlock
+                            + '\n\n【联网检索结果（引用编号=网N）】\n' + webBlock
+                            + '\n\n【用户问题】\n' + question,
+                    },
+                ], { maxTokens: 4000, temperature: 0.35, timeoutMs: 240_000 });
+                json(res, 200, {
+                    ok: true,
+                    answer,
+                    evidence: evidence.map((c) => ({ idx: c.idx, text: c.text })),
+                    web: webCapped,
+                    fullTextAvailable: fullText !== null,
+                });
                 done('ask');
             }
             catch (e) {
                 json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
                 done('ask.error');
             }
+            return;
+        }
+        if (req.method === 'GET' && pathname === '/api/paper-text') {
+            const arxivId = url.searchParams.get('arxivId') ?? '';
+            const text = await loadPaperFullText(dir, arxivId);
+            json(res, 200, { ok: true, arxivId, available: text !== null, text: text ?? '' });
+            done('paper-text');
             return;
         }
         if (req.method === 'GET' && pathname === '/api/status') {
