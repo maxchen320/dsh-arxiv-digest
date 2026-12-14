@@ -13,6 +13,7 @@ import http from 'node:http';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { runPipelineOnce } from './pipeline.js';
+import { llmChat, type ChatMessage } from './net.js';
 import { renderIndexHtml, TEMPLATE_VERSION_TAG } from './template.js';
 import { buildMockSeedData, MOCK_POOL } from './mock.js';
 import {
@@ -31,7 +32,7 @@ import {
   saveConfig,
   saveData,
 } from './store.js';
-import type { DigestData, DigestIssue } from './types.js';
+import type { DigestData, DigestIssue, PaperRecord } from './types.js';
 
 function json(res: http.ServerResponse, code: number, body: unknown): void {
   const text = JSON.stringify(body);
@@ -184,6 +185,49 @@ async function purgeMockIssues(dir: string): Promise<number> {
   return removed;
 }
 
+/* ---------------- 论文追问（LLM 答疑） ---------------- */
+
+function sanitizeAskHistory(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatMessage[] = [];
+  for (const item of (raw as unknown[]).slice(-10)) {
+    const o = (item ?? {}) as Record<string, unknown>;
+    const role = o.role === 'assistant' ? 'assistant' : 'user';
+    const content = typeof o.content === 'string' ? o.content.trim().slice(0, 4000) : '';
+    if (content) out.push({ role, content });
+  }
+  return out;
+}
+
+/** 把一篇论文的完整解读压缩为追问上下文（超长截断） */
+function askPaperContext(p: PaperRecord): string {
+  const abl = p.ablation;
+  const ablText = abl
+    ? (abl.intro ?? '') + '\n' + (abl.table?.rows ?? []).map((r) => (r ?? []).join(' | ')).join('\n')
+      + '\n结论: ' + (abl.conclusion ?? '')
+    : '（无消融数据）';
+  const parts = [
+    '标题: ' + p.title,
+    '作者: ' + (p.authors ?? []).join(', '),
+    'arXiv: ' + p.arxivId + '（' + p.primaryCategory + '）',
+    '一句话主旨: ' + (p.oneLiner ?? '（无）'),
+    '入选理由: ' + p.scoreReason,
+    '摘要: ' + p.abstract,
+    '① 核心痛点:\n' + p.problem,
+    '② 方法拆解:\n' + p.method,
+    '② 配图: ' + (p.figures ?? []).map((f) => f.caption).join('；'),
+    '③ 实验与主结果:\n' + p.experiments,
+    '④ 消融:\n' + ablText,
+    '⑤ 启发: ' + (p.insights?.positives ?? []).join('；'),
+    '局限性: ' + (p.insights?.limitations ?? []).join('；'),
+  ];
+  return parts.join('\n\n').slice(0, 24000);
+}
+
+const ASK_SYSTEM_PROMPT = '你是论文深度解读看板的答疑助手。用户正在阅读一篇论文的中文深度解读，会针对它追问。'
+  + '回答要求：1) 优先依据提供的解读资料作答；资料未覆盖但你能可靠回答的，先注明"解读未提及，以下为通用知识"再回答；'
+  + '2) 不确定就直说不确定，禁止编造论文内容或实验数字；3) 用中文、简洁直接，可用 **加粗**、`代码` 和以 - 开头的短列表。';
+
 async function serveAsset(res: http.ServerResponse, pathname: string, dir: string): Promise<boolean> {
   const rel = decodeURIComponent(pathname).replace(/^\/+/, '');
   if (!rel.startsWith(ASSETS_DIR + '/')) return false;
@@ -326,6 +370,47 @@ const server = http.createServer((req, res) => {
       } catch (e) {
         json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
         done('purge-mock.error');
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ask') {
+      try {
+        const body = await readBody(req);
+        const parsed = JSON.parse(body || '{}') as { arxivId?: unknown; question?: unknown; history?: unknown };
+        const question = typeof parsed.question === 'string' ? parsed.question.trim().slice(0, 2000) : '';
+        const arxivId = typeof parsed.arxivId === 'string' ? parsed.arxivId : '';
+        if (!question) {
+          json(res, 400, { ok: false, error: '问题为空' });
+          done('ask.empty');
+          return;
+        }
+        const data: DigestData = await loadData(dir);
+        let paper: PaperRecord | undefined;
+        outer: for (const iss of data.issues) {
+          for (const p of iss.papers) {
+            if (p.arxivId === arxivId) { paper = p; break outer; }
+          }
+        }
+        if (!paper) {
+          json(res, 404, { ok: false, error: '未找到该论文的解读数据（arxivId: ' + arxivId + '）' });
+          done('ask.notfound');
+          return;
+        }
+        console.log('[ask] ' + arxivId + ' 追问: ' + question.slice(0, 80));
+        const answer = await llmChat(
+          [
+            { role: 'system', content: ASK_SYSTEM_PROMPT },
+            ...sanitizeAskHistory(parsed.history),
+            { role: 'user', content: '【论文解读资料】\n' + askPaperContext(paper) + '\n\n【用户问题】\n' + question },
+          ],
+          { maxTokens: 3500, temperature: 0.4, timeoutMs: 180_000 },
+        );
+        json(res, 200, { ok: true, answer });
+        done('ask');
+      } catch (e) {
+        json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
+        done('ask.error');
       }
       return;
     }

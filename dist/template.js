@@ -9,7 +9,7 @@ import { DEFAULT_SUBSCRIPTION, PRESET_AUTHORS, PRESET_DOMAINS, SCHEDULE_OPTIONS,
  * server 检测到磁盘上的 index.html 缺少该标记时重写（模板外壳升级），
  * 数据依旧只增量更新 data.json——单文件增量维护不受影响。
  */
-export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v5 · one-liner (2026-12-09) -->';
+export const TEMPLATE_VERSION_TAG = '<!-- arxiv-digest template v6 · ask-panel (2026-12-14) -->';
 const TEMPLATE = '<!doctype html>'
     + '<html lang="zh-CN">'
     + '<head>'
@@ -175,6 +175,29 @@ const TEMPLATE = '<!doctype html>'
     + '.oneliner{margin:14px 22px 0;padding:10px 14px;background:#f8fafc;border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;font-size:13.5px;line-height:1.75;color:#1e293b;}'
     + '.oneliner .ol-tag{font-weight:700;color:var(--acc);margin-right:8px;white-space:nowrap;}'
     + '.ov-ol{font-size:12.5px;color:#334155;background:#f8fafc;border:1px dashed var(--line);border-radius:9px;padding:6px 10px;margin-top:9px;line-height:1.6;}'
+    + '#ask-panel{position:fixed;top:62px;right:0;bottom:0;width:420px;max-width:92vw;background:var(--card);border-left:1px solid var(--line);box-shadow:-14px 0 34px rgba(15,23,42,.10);display:flex;flex-direction:column;transform:translateX(105%);transition:transform .22s ease;z-index:90;}'
+    + '#ask-panel.open{transform:none;}'
+    + '.ask-head{flex:none;display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);font-weight:600;font-size:13.5px;}'
+    + '.ask-head .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);}'
+    + '.ask-head button{border:none;background:none;cursor:pointer;color:var(--muted);font-size:14px;padding:3px 7px;border-radius:7px;font-family:inherit;}'
+    + '.ask-head button:hover{background:var(--acc-soft);color:var(--acc);}'
+    + '.ask-msgs{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;}'
+    + '.ask-msg{max-width:94%;padding:9px 12px;border-radius:12px;font-size:13px;line-height:1.7;margin-bottom:10px;word-break:break-word;}'
+    + '.ask-msg.user{align-self:flex-end;background:var(--acc);color:#fff;}'
+    + '.ask-msg.bot{align-self:flex-start;background:#f8fafc;border:1px solid var(--line);color:var(--ink);}'
+    + '.ask-msg.bot p{margin:0 0 8px;}'
+    + '.ask-msg.bot p:last-child{margin:0;}'
+    + '.ask-msg.err{align-self:flex-start;background:var(--bad-soft);border:1px solid #fecaca;color:#991b1b;}'
+    + '.ask-msg .dots::after{content:"…";animation:blink 1.2s infinite;}'
+    + '@keyframes blink{50%{opacity:.25}}'
+    + '.ask-empty{color:var(--muted);font-size:12.5px;line-height:1.9;background:#fbfcff;border:1px dashed var(--line);border-radius:10px;padding:10px 12px;}'
+    + '.ask-input{flex:none;border-top:1px solid var(--line);padding:10px 12px;display:flex;gap:8px;align-items:flex-end;background:#fcfcfd;}'
+    + '.ask-input textarea{flex:1;min-height:58px;max-height:140px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-family:inherit;font-size:13px;line-height:1.55;resize:none;outline:none;}'
+    + '.ask-input textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft);}'
+    + '.ask-input .btn{flex:none;}'
+    + '.ask-resize{position:absolute;left:-4px;top:0;bottom:0;width:9px;cursor:col-resize;z-index:2;}'
+    + '.ask-resize:hover{background:linear-gradient(90deg,transparent,rgba(79,70,229,.25));}'
+    + 'body.ask-dragging{user-select:none;cursor:col-resize;}'
     + '</style>'
     + '</head>'
     + '<body>'
@@ -195,6 +218,7 @@ const TEMPLATE = '<!doctype html>'
     + '  <main id="content"><div class="empty"><div class="big">⏳</div>正在加载看板…</div></main>'
     + '</div>'
     + '<div id="modal-root"></div>'
+    + '<div id="ask-panel"></div>'
     + '<div class="toast-wrap" id="toast-root"></div>'
     + '<script>window.__PRESETS__=/*__PRESETS__*/;</script>'
     + '<script>'
@@ -222,7 +246,7 @@ const APP_JS = String.raw `
   var P = window.__PRESETS__;
   var LS_KEY = 'arxdigest:last-issue';
   var LS_KEY_P = 'arxdigest:last-paper';
-  var state = { config: null, data: null, current: null, currentPaper: null, pending: null, busy: false, expanded: {}, runPoll: null };
+  var state = { config: null, data: null, current: null, currentPaper: null, pending: null, busy: false, expanded: {}, runPoll: null, threads: {}, askOpen: false, askBusy: false, currentPaperRec: null };
 
   /* ---------------- 工具 ---------------- */
   function $(id) { return document.getElementById(id); }
@@ -608,7 +632,8 @@ const APP_JS = String.raw `
       + (p.insights.limitations || []).map(function (x) { return '<li>' + fmtInline(x) + '</li>'; }).join('') + '</ul></div>';
     h += '</div></section>';
     h += '<div class="paper-foot"><a class="btn ghost" href="' + esc(p.pdfUrl) + '" target="_blank" rel="noopener">📄 PDF 原文</a>'
-      + '<a class="btn plain" href="' + esc(p.absUrl) + '" target="_blank" rel="noopener">🔗 arXiv 页面</a></div>';
+      + '<a class="btn plain" href="' + esc(p.absUrl) + '" target="_blank" rel="noopener">🔗 arXiv 页面</a>'
+      + '<button class="btn" data-ask="' + esc(p.arxivId) + '" style="margin-left:auto">💬 追问本文</button></div>';
     h += '</article>';
     return h;
   }
@@ -640,6 +665,8 @@ const APP_JS = String.raw `
       /* ---- 单篇精简视图：只渲染这一篇，原图全宽 ---- */
       c.className = 'solo';
       var p = iss.papers[idx];
+      state.currentPaperRec = p;
+      if (state.askOpen) openAskPanel();
       h += '<div class="pv-top"><button class="btn plain sm" data-back="' + esc(iss.id) + '">← 返回本期概览</button>'
         + '<span class="pv-issue">' + esc(iss.title) + ' · 第 ' + (idx + 1) + ' / ' + iss.papers.length + ' 篇</span>'
         + '<span class="badge ' + esc(iss.trigger) + '" style="margin-left:auto">' + triggerLabel(iss.trigger) + '</span></div>';
@@ -657,6 +684,8 @@ const APP_JS = String.raw `
     } else {
       /* ---- 期概览（目录）视图：紧凑卡片，点击进入单篇 ---- */
       c.className = '';
+      state.currentPaperRec = null;
+      if (state.askOpen) closeAskPanel();
       h += '<div class="issue-head"><h2>🗂 ' + esc(iss.title) + '</h2><div class="sub">'
         + '<span>' + fmtTime(iss.generatedAt) + '</span>'
         + '<span class="badge ' + esc(iss.trigger) + '">' + triggerLabel(iss.trigger) + '</span>'
@@ -689,6 +718,9 @@ const APP_JS = String.raw `
     });
     Array.prototype.forEach.call(c.querySelectorAll('.pn-nav button[data-paper]'), function (b) {
       b.onclick = function () { showIssue(b.getAttribute('data-issue'), b.getAttribute('data-paper')); };
+    });
+    Array.prototype.forEach.call(c.querySelectorAll('[data-ask]'), function (b) {
+      b.onclick = function () { openAskPanel(); };
     });
     window.scrollTo(0, 0);
   }
@@ -907,6 +939,123 @@ const APP_JS = String.raw `
     $('zoom-reset').onclick = function () { zoomVal = 100; applyZoom(); };
   }
 
+  /* ---------------- 追问侧栏（每篇独立线程，宽度可拖动） ---------------- */
+  function ensureAskThread() {
+    var id = state.currentPaperRec ? state.currentPaperRec.arxivId : null;
+    if (!id) return null;
+    if (!state.threads[id]) state.threads[id] = [];
+    return state.threads[id];
+  }
+  function openAskPanel() {
+    if (!state.currentPaperRec) return;
+    state.askOpen = true;
+    var panel = $('ask-panel');
+    var w = 420;
+    try { w = parseInt(localStorage.getItem('arxdigest:ask-width'), 10) || 420; } catch (e) { /* ignore */ }
+    panel.style.width = Math.min(720, Math.max(300, w)) + 'px';
+    renderAskPanel();
+    panel.classList.add('open');
+  }
+  function closeAskPanel() {
+    state.askOpen = false;
+    var p = $('ask-panel');
+    if (p) p.classList.remove('open');
+  }
+  function askMsgHtml(m) {
+    if (m.role === 'user') return '<div class="ask-msg user">' + fmtInline(m.content) + '</div>';
+    if (m.role === 'error') return '<div class="ask-msg err">⚠️ ' + esc(m.content) + '</div>';
+    if (m.role === 'pending') return '<div class="ask-msg bot"><span class="dots">思考中</span></div>';
+    return '<div class="ask-msg bot">' + paragraphs(m.content) + '</div>';
+  }
+  function renderAskPanel() {
+    var paper = state.currentPaperRec;
+    var msgs = ensureAskThread() || [];
+    var h = '<div class="ask-resize" id="ask-resize" title="左右拖动调整宽度"></div>';
+    h += '<div class="ask-head"><span>💬</span><span class="t" title="' + esc(paper.title) + '">追问 · ' + esc(trunc(paper.title, 24)) + '</span>'
+      + '<button id="ask-clear" title="清空本篇对话">🧹</button><button id="ask-close" title="关闭 (Esc)">✕</button></div>';
+    h += '<div class="ask-msgs" id="ask-msgs">';
+    if (!msgs.length) {
+      h += '<div class="ask-empty">针对本文随便问，例如：<br>· 「消融里为什么这个模块贡献最大？」<br>· 「这个方法用到我的场景可行吗？」<br>· 「② 里的关键公式再通俗解释一下」</div>';
+    } else {
+      msgs.forEach(function (m) { h += askMsgHtml(m); });
+    }
+    h += '</div>';
+    h += '<div class="ask-input"><textarea id="ask-text" placeholder="针对本文追问…（Enter 发送，Shift+Enter 换行）"></textarea>'
+      + '<button class="btn" id="ask-send"' + (state.askBusy ? ' disabled' : '') + '>发送</button></div>';
+    $('ask-panel').innerHTML = h;
+    bindAskPanel();
+    scrollAskBottom();
+  }
+  function bindAskPanel() {
+    $('ask-close').onclick = closeAskPanel;
+    $('ask-clear').onclick = function () {
+      var msgs = ensureAskThread();
+      if (msgs) msgs.length = 0;
+      renderAskPanel();
+    };
+    $('ask-send').onclick = askSend;
+    var ta = $('ask-text');
+    ta.onkeydown = function (ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); askSend(); }
+    };
+    if (!state.askBusy) ta.focus();
+    var rz = $('ask-resize');
+    rz.onmousedown = function (ev) {
+      ev.preventDefault();
+      var startX = ev.clientX, startW = $('ask-panel').offsetWidth;
+      document.body.classList.add('ask-dragging');
+      function onMove(e2) {
+        var w = startW + (startX - e2.clientX);
+        w = Math.min(720, Math.max(300, w));
+        $('ask-panel').style.width = w + 'px';
+      }
+      function onUp() {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        document.body.classList.remove('ask-dragging');
+        try { localStorage.setItem('arxdigest:ask-width', String($('ask-panel').offsetWidth)); } catch (e2) { /* ignore */ }
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    };
+  }
+  function scrollAskBottom() {
+    var m = $('ask-msgs');
+    if (m) m.scrollTop = m.scrollHeight;
+  }
+  function askSend() {
+    var ta = $('ask-text');
+    if (!ta || state.askBusy) return;
+    var q = ta.value.trim();
+    if (!q) return;
+    var paper = state.currentPaperRec;
+    var msgs = ensureAskThread();
+    if (!paper || !msgs) return;
+    var history = msgs.filter(function (m) { return m.role === 'user' || m.role === 'assistant'; })
+      .slice(-10).map(function (m) { return { role: m.role, content: m.content }; });
+    msgs.push({ role: 'user', content: q });
+    msgs.push({ role: 'pending', content: '' });
+    state.askBusy = true;
+    renderAskPanel();
+    api('/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ arxivId: paper.arxivId, question: q, history: history }),
+    })
+      .then(function (r) {
+        msgs.pop();
+        msgs.push({ role: 'assistant', content: r.answer || '（空回答）' });
+      })
+      .catch(function (e) {
+        msgs.pop();
+        msgs.push({ role: 'error', content: e.message || '请求失败，请稍后重试' });
+      })
+      .then(function () {
+        state.askBusy = false;
+        if (state.askOpen) renderAskPanel();
+      });
+  }
+
   /* ---------------- 真实抓取（后台流水线 + 进度轮询） ---------------- */
   function startRealRun() {
     if (state.runPoll) return;
@@ -1002,6 +1151,9 @@ const APP_JS = String.raw `
     $('btn-run').onclick = startRealRun;
     $('btn-purge').onclick = purgeMock;
     initZoom();
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && state.askOpen) closeAskPanel();
+    });
     /* 页面在抓取中途刷新时恢复进度监听 */
     api('/api/run-status').then(function (s) {
       if (!s.running) return null;

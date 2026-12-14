@@ -89,6 +89,16 @@ dsh plugin --profile desktop add F:\dsh-agent\dsh-arxiv-digest
 - `index.html` 带 `TEMPLATE_VERSION_TAG` 版本标记：模板升级后 server 检测到旧标记
   会自动重写外壳，数据仍只增量更新 `data.json`，单文件增量维护不受影响。
 
+## 论文追问（💬 右侧栏）
+
+- 单篇解读页底部「💬 追问本文」打开右侧对话栏；**左缘可左右拖动**调整宽度
+  （300–720px，记忆偏好；Esc 关闭，🧹 清空本篇对话）；
+- 每篇论文独立对话线程，支持多轮追问；
+- 提问自动携带该篇完整解读（主旨/痛点/方法/实验/消融/启发）作为上下文，
+  由 DSH Harness 同源模型解答（`POST /api/ask` → 内网 OpenAI 兼容端点，`DIGEST_LLM_*` 可覆盖）；
+- 解读资料未覆盖但模型能可靠回答时，会注明"解读未提及，以下为通用知识"；
+  不确定会直说，不编造论文内容。
+
 ## 对话示例
 
 - 「列出可订阅的领域和学者」→ `arxiv_digest action=list_presets`
